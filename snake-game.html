@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; frame-ancestors 'none';">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Retro Snake</title>
+    <style>
+        body {
+            background-color: #000000;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Courier New', Courier, monospace;
+        }
+        #gameContainer {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        #scorePanel {
+            background-color: #000000;
+            color: #33ff00;
+            padding: 8px;
+            text-align: center;
+            font-size: 20px;
+            border-bottom: 2px solid #1a1a1a;
+            margin-bottom: 0;
+            width: 400px; /* Default, will be updated by JS */
+        }
+        canvas {
+            background-color: #000000;
+            border: 2px solid #1a1a1a;
+            box-shadow: 0 0 20px rgba(51, 255, 0, 0.1);
+            image-rendering: pixelated;
+        }
+    </style>
+</head>
+<body>
+
+<div id="gameContainer">
+    <div id="scorePanel">MODE SELECT</div>
+    <canvas id="gameCanvas" width="400" height="400"></canvas>
+</div>
+
+<script>
+    // --- CONFIGURATION ---
+    const CANVAS = document.getElementById('gameCanvas');
+    const CTX = CANVAS.getContext('2d');
+    const SCORE_PANEL = document.getElementById('scorePanel');
+    
+    // Dynamic Grid Variables (Initialized to defaults, updated on mode select)
+    let COLS = 20;
+    let ROWS = 20;
+    let CELL_SIZE = 20;
+
+    const TICK_RATE = 150; // ms
+    
+    const COLORS = {
+        BG: '#000000',
+        FOREGROUND: '#33ff00',
+        BORDER: '#1a1a1a'
+    };
+
+    const DIRECTIONS = {
+        UP: { x: 0, y: -1 },
+        DOWN: { x: 0, y: 1 },
+        LEFT: { x: -1, y: 0 },
+        RIGHT: { x: 1, y: 0 }
+    };
+
+    const PHASES = {
+        MODE_SELECT: 'MODE_SELECT',
+        PLAYING: 'PLAYING',
+        GAME_OVER: 'GAME_OVER'
+    };
+
+    // --- MODE DEFINITIONS ---
+    const MODES = [
+        { name: "NOOB",    cols: 20, rows: 20, cellSize: 20 },
+        { name: "EASY",    cols: 20, rows: 15, cellSize: 22 },
+        { name: "CLASSIC", cols: 18, rows: 12, cellSize: 24 },
+        { name: "HARD",    cols: 10, rows: 10, cellSize: 32 },
+        { name: "EXTREME", cols: 8,  rows: 8,  cellSize: 36 }
+    ];
+
+    // --- HIGH SCORES (per mode, session only) ---
+    const highScores = { NOOB: 0, EASY: 0, CLASSIC: 0, HARD: 0, EXTREME: 0 };
+
+    // --- STATE ---
+    let state = {
+        phase: PHASES.MODE_SELECT,
+        selectedModeIndex: 0, // For menu navigation
+        snake: [],
+        prevSnake: [], // For interpolation
+        direction: DIRECTIONS.RIGHT,
+        inputQueue: [], // Input queue (max 3)
+        food: { x: 0, y: 0 },
+        score: 0,
+        currentModeName: ""
+    };
+
+    // --- GAME LOOP VARIABLES ---
+    let lastTime = 0;
+    let accumulator = 0;
+
+    // --- INITIALIZATION ---
+    function initGame(modeIndex) {
+        const mode = MODES[modeIndex];
+        
+        // Update Global Grid Settings
+        COLS = mode.cols;
+        ROWS = mode.rows;
+        CELL_SIZE = mode.cellSize;
+        state.currentModeName = mode.name;
+
+        // Resize Canvas and UI
+        CANVAS.width = COLS * CELL_SIZE;
+        CANVAS.height = ROWS * CELL_SIZE;
+        SCORE_PANEL.style.width = `${CANVAS.width}px`;
+
+        // Initialize Snake in Center
+        const startX = Math.floor(COLS / 2);
+        const startY = Math.floor(ROWS / 2);
+        
+        state.snake = [
+            { x: startX, y: startY },
+            { x: startX - 1, y: startY },
+            { x: startX - 2, y: startY }
+        ];
+        
+        // Initialize prevSnake to match current snake for smooth start
+        state.prevSnake = JSON.parse(JSON.stringify(state.snake));
+        
+        state.direction = DIRECTIONS.RIGHT;
+        state.inputQueue = [];
+        state.score = 0;
+        updateScorePanel();
+        spawnFood();
+    }
+
+    // --- GAME LOOP ---
+    function gameLoop(timestamp) {
+        if (!lastTime) lastTime = timestamp;
+        const deltaTime = timestamp - lastTime;
+        lastTime = timestamp;
+
+        accumulator += deltaTime;
+
+        while (accumulator >= TICK_RATE) {
+            update();
+            accumulator -= TICK_RATE;
+        }
+
+        // Calculate interpolation factor t (0.0 to 1.0)
+        const t = accumulator / TICK_RATE;
+        
+        draw(t);
+        requestAnimationFrame(gameLoop);
+    }
+
+    function update() {
+        if (state.phase === PHASES.MODE_SELECT) return;
+        if (state.phase === PHASES.GAME_OVER) return;
+
+        // Apply buffered input from queue
+        if (state.inputQueue.length > 0) {
+            state.direction = state.inputQueue.shift();
+        }
+
+        // Save current state as previous for interpolation
+        state.prevSnake = JSON.parse(JSON.stringify(state.snake));
+
+        // Calculate new head position
+        const head = state.snake[0];
+        const newHead = {
+            x: head.x + state.direction.x,
+            y: head.y + state.direction.y
+        };
+
+        // Check Wall Collision (Dynamic Grid)
+        if (newHead.x < 0 || newHead.x >= COLS || 
+            newHead.y < 0 || newHead.y >= ROWS) {
+            state.phase = PHASES.GAME_OVER;
+            return;
+        }
+
+        // Check Self Collision
+        for (let i = 0; i < state.snake.length; i++) {
+            if (newHead.x === state.snake[i].x && newHead.y === state.snake[i].y) {
+                state.phase = PHASES.GAME_OVER;
+                return;
+            }
+        }
+
+        // Move Snake
+        state.snake.unshift(newHead);
+
+        // Check Food Collision
+        if (newHead.x === state.food.x && newHead.y === state.food.y) {
+            state.score++;
+            updateScorePanel();
+            spawnFood();
+        } else {
+            state.snake.pop();
+        }
+    }
+
+    function spawnFood() {
+        // Win Condition Check (Dynamic Grid)
+        if (state.snake.length >= (COLS * ROWS - 4)) {
+            state.phase = PHASES.GAME_OVER;
+            return;
+        }
+
+        let validPosition = false;
+        while (!validPosition) {
+            const x = Math.floor(Math.random() * COLS);
+            const y = Math.floor(Math.random() * ROWS);
+            
+            // Check if food spawned on snake body
+            let collision = false;
+            for (let segment of state.snake) {
+                if (segment.x === x && segment.y === y) {
+                    collision = true;
+                    break;
+                }
+            }
+            
+            if (!collision) {
+                state.food = { x, y };
+                validPosition = true;
+            }
+        }
+    }
+
+    function updateScorePanel() {
+        const best = highScores[state.currentModeName] || 0;
+        SCORE_PANEL.innerText = `${state.currentModeName}  |  SCORE: ${state.score}  |  BEST: ${best}`;
+    }
+
+    // --- RENDERING ---
+    function draw(t) {
+        // Clear Screen
+        CTX.fillStyle = COLORS.BG;
+        CTX.fillRect(0, 0, CANVAS.width, CANVAS.height);
+
+        if (state.phase === PHASES.MODE_SELECT) {
+            drawModeSelectMenu();
+            return;
+        }
+
+        // Draw Food (No interpolation)
+        CTX.fillStyle = COLORS.FOREGROUND;
+        CTX.fillRect(state.food.x * CELL_SIZE, state.food.y * CELL_SIZE, CELL_SIZE - 1, CELL_SIZE - 1);
+
+        // Draw Snake with Interpolation
+        for (let i = 0; i < state.snake.length; i++) {
+            const currentSegment = state.snake[i];
+            const prevSegment = state.prevSnake[i];
+            
+            let drawX, drawY;
+
+            if (prevSegment) {
+                // Interpolate position
+                drawX = prevSegment.x + (currentSegment.x - prevSegment.x) * t;
+                drawY = prevSegment.y + (currentSegment.y - prevSegment.y) * t;
+            } else {
+                // Fallback if no previous segment exists (e.g. initial growth)
+                drawX = currentSegment.x;
+                drawY = currentSegment.y;
+            }
+
+            CTX.fillStyle = COLORS.FOREGROUND;
+            CTX.fillRect(drawX * CELL_SIZE, drawY * CELL_SIZE, CELL_SIZE - 1, CELL_SIZE - 1);
+        }
+
+        if (state.phase === PHASES.GAME_OVER) {
+            // Update high score
+            if (state.score > highScores[state.currentModeName]) {
+                highScores[state.currentModeName] = state.score;
+            }
+            const isWin = state.score >= (COLS * ROWS - 4);
+            const title = isWin ? "YOU WIN!" : "GAME OVER";
+            const best = highScores[state.currentModeName];
+            drawCenteredText(title, CANVAS.height / 2 - 50, 30);
+            drawCenteredText(`SCORE: ${state.score}`, CANVAS.height / 2, 22);
+            drawCenteredText(`BEST:  ${best}`, CANVAS.height / 2 + 30, 22);
+            drawCenteredText("ENTER FOR MENU", CANVAS.height / 2 + 70, 16);
+        }
+    }
+
+    function drawModeSelectMenu() {
+        const cw = CANVAS.width;
+        const ch = CANVAS.height;
+
+        // Title
+        drawCenteredText("SNAKE", ch * 0.12, 36);
+
+        // ASCII Snake Art
+        CTX.fillStyle = COLORS.FOREGROUND;
+        CTX.font = "20px 'Courier New'";
+        CTX.textAlign = 'center';
+        CTX.fillText("o~o~o~o~o~>", cw / 2, ch * 0.24);
+
+        // Subtitle
+        drawCenteredText("SELECT MODE", ch * 0.36, 18);
+
+        // Column x positions (shifted left)
+        const colCursor = cw * 0.08;  // ">"
+        const colName   = cw * 0.16;  // "NOOB"
+        const colGrid   = cw * 0.50;  // "20x20"
+        const colBest   = cw * 0.68;  // "BEST: 3"
+
+        const startY  = ch * 0.42;
+        const lineH   = ch * 0.11;
+        const fontSize = Math.max(14, Math.floor(ch * 0.052));
+
+        CTX.font = `${fontSize}px "Courier New"`;
+
+        for (let i = 0; i < MODES.length; i++) {
+            const mode = MODES[i];
+            const y = startY + i * lineH;
+            const isSelected = i === state.selectedModeIndex;
+
+            CTX.fillStyle = isSelected ? COLORS.FOREGROUND : '#1a8c00';
+
+            // Cursor column
+            CTX.textAlign = 'left';
+            CTX.fillText(isSelected ? '>' : ' ', colCursor, y);
+
+            // Mode name
+            CTX.fillText(mode.name, colName, y);
+
+            // Grid size
+            CTX.fillText(`${mode.cols}x${mode.rows}`, colGrid, y);
+
+            // High score
+            const best = highScores[mode.name];
+            CTX.fillText(`BEST:${best > 0 ? best : '-'}`, colBest, y);
+        }
+
+        // Instructions (moved down)
+        CTX.fillStyle = '#0f5500';
+        CTX.font = `${Math.max(11, Math.floor(fontSize * 0.7))}px "Courier New"`;
+        CTX.textAlign = 'center';
+        CTX.fillText('\u2191\u2193 MOVE    ENTER / \u2190\u2192 SELECT', cw / 2, ch * 0.97);
+    }
+
+    function drawCenteredText(text, y, size) {
+        CTX.fillStyle = COLORS.FOREGROUND;
+        CTX.font = `${size}px "Courier New"`;
+        CTX.textAlign = 'center';
+        CTX.fillText(text, CANVAS.width / 2, y);
+    }
+
+    // --- INPUT HANDLING ---
+    window.addEventListener('keydown', (e) => {
+        // Prevent scrolling with arrow keys
+        if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].indexOf(e.code) > -1) {
+            e.preventDefault();
+        }
+
+        switch (state.phase) {
+            case PHASES.MODE_SELECT:
+                handleModeSelectInput(e.key);
+                break;
+
+            case PHASES.PLAYING:
+                handleInput(e.key);
+                break;
+
+            case PHASES.GAME_OVER:
+                if (e.key === 'Enter') {
+                    state.phase = PHASES.MODE_SELECT;
+                    state.selectedModeIndex = 0; // Reset cursor to top
+                }
+                break;
+        }
+    });
+
+    function handleModeSelectInput(key) {
+        switch (key) {
+            case 'ArrowUp':
+                if (state.selectedModeIndex > 0) {
+                    state.selectedModeIndex--;
+                }
+                break;
+            case 'ArrowDown':
+                if (state.selectedModeIndex < MODES.length - 1) {
+                    state.selectedModeIndex++;
+                }
+                break;
+            case 'Enter':
+            case 'ArrowLeft':
+            case 'ArrowRight':
+                // Start game with selected mode
+                initGame(state.selectedModeIndex);
+                state.phase = PHASES.PLAYING;
+                break;
+        }
+    }
+
+    function handleInput(key) {
+        // If queue is full, ignore input
+        if (state.inputQueue.length >= 3) return;
+
+        const lastQueuedDir = state.inputQueue.length > 0 ? state.inputQueue[state.inputQueue.length - 1] : state.direction;
+        
+        let newDir = null;
+
+        switch (key) {
+            case 'ArrowUp':
+                if (lastQueuedDir !== DIRECTIONS.DOWN) newDir = DIRECTIONS.UP;
+                break;
+            case 'ArrowDown':
+                if (lastQueuedDir !== DIRECTIONS.UP) newDir = DIRECTIONS.DOWN;
+                break;
+            case 'ArrowLeft':
+                if (lastQueuedDir !== DIRECTIONS.RIGHT) newDir = DIRECTIONS.LEFT;
+                break;
+            case 'ArrowRight':
+                if (lastQueuedDir !== DIRECTIONS.LEFT) newDir = DIRECTIONS.RIGHT;
+                break;
+        }
+
+        if (newDir) {
+            state.inputQueue.push(newDir);
+        }
+    }
+
+    // Initial Draw
+    draw();
+    requestAnimationFrame(gameLoop);
+
+</script>
+</body>
+</html>
